@@ -1,6 +1,6 @@
 # AWS Cloud-Native Web Application
 
-A production-style cloud-native web application built on AWS using Infrastructure as Code (Terraform), containerization, CI/CD pipelines, and event-driven serverless architecture.
+A production-style cloud-native web application built on AWS using Infrastructure as Code (Terraform), Packer machine images, CI/CD pipelines, and event-driven serverless architecture.
 
 ---
 
@@ -9,10 +9,10 @@ A production-style cloud-native web application built on AWS using Infrastructur
 This project demonstrates the design and implementation of a scalable, secure, and observable cloud-native application using AWS services.
 
 The application supports:
-- User authentication with JWT
+- User authentication with HTTP Basic auth and bcrypt-hashed passwords
 - Email verification using serverless workflows
 - File uploads to S3
-- Monitoring and alerting using CloudWatch
+- Logs, metrics, and CPU-based scaling alarms using CloudWatch
 
 ---
 
@@ -20,7 +20,22 @@ The application supports:
 
 > Architecture diagram showing the full AWS infrastructure
 
-![Architecture](./architecture.png)
+```mermaid
+flowchart TD
+    Client -->|HTTPS| ALB[Application Load Balancer]
+    subgraph VPC
+        ALB --> ASG[EC2 Auto Scaling Group<br/>Node.js app]
+        ASG --> RDS[(RDS PostgreSQL<br/>private subnets)]
+    end
+    ASG --> S3[(S3 images)]
+    ASG --> SNS[SNS topic]
+    SNS --> Lambda[Email verification Lambda]
+    Lambda --> SES[SES email]
+    Lambda --> DDB[(DynamoDB sent-email tracking)]
+    ASG --> CW[CloudWatch logs and metrics]
+    CW -->|CPU alarms| ASG
+    GHA[GitHub Actions + Packer] -->|AMI and instance refresh| ASG
+```
 
 The application follows a multi-tier architecture deployed within a VPC:
 
@@ -29,8 +44,8 @@ The application follows a multi-tier architecture deployed within a VPC:
   - RDS PostgreSQL (persistent storage)
   - S3 (file storage)
   - SNS + Lambda + SES (email verification)
-- Observability via CloudWatch alarms + SNS alerts
-- CI/CD via GitHub Actions + Terraform
+- Observability via CloudWatch logs, StatsD metrics, and CPU alarms that drive auto scaling
+- CI/CD via GitHub Actions + Packer; infrastructure managed with Terraform
 
 ---
 
@@ -46,19 +61,21 @@ The application follows a multi-tier architecture deployed within a VPC:
 | SNS | Event messaging |
 | Lambda | Serverless processing |
 | SES | Email delivery |
-| CloudWatch | Monitoring & alerting |
+| CloudWatch | Logs, metrics & scaling alarms |
+| DynamoDB | Sent-email tracking |
 | IAM | Roles & permissions |
 | VPC | Networking & isolation |
 
 ### DevOps & Tools
 - **Terraform** — Infrastructure as Code
 - **GitHub Actions** — CI/CD pipelines
-- **Docker** — Containerization
-- **ECR** — Container Registry
+- **Packer** — Machine image (AMI) builds
+- **systemd** — Application process management
 
 ### Backend
 - **Node.js** + **Express.js**
-- **JWT Authentication**
+- **Sequelize** + **PostgreSQL**
+- **HTTP Basic authentication** (bcrypt)
 
 ---
 
@@ -66,7 +83,7 @@ The application follows a multi-tier architecture deployed within a VPC:
 
 ### Request Flow
 ```
-Client → ALB (Port 80) → EC2 Auto Scaling Group (:8080)
+Client → ALB (HTTPS 443; HTTP 80 redirects) → EC2 Auto Scaling Group (:8080)
                               ↓
               RDS PostgreSQL / S3 Bucket
 ```
@@ -77,31 +94,32 @@ User signs up
     → App publishes event to SNS
     → Lambda consumes the event
     → Lambda sends email via SES
-    → User clicks link → Lambda validates token → updates RDS
+    → User clicks link → App validates token → updates RDS
 ```
 
 ---
 
 ## Monitoring & Alerts
 
-CloudWatch tracks:
-- ALB 5XX errors
-- EC2 CPU utilization
-- Lambda errors and duration
-- Unhealthy host count
+The CloudWatch agent on each instance collects:
+- Application and error logs
+- StatsD metrics for API calls, database queries, and S3 operations
 
-Alerts are routed via **SNS → Email notifications**.
+CloudWatch alarms on average EC2 CPU utilization trigger the Auto Scaling policies.
 
 ---
 
 ## CI/CD Flow
 
 ```
-Code pushed to GitHub
-    → GitHub Actions builds Docker image
-    → Image pushed to ECR
-    → Terraform provisions/updates infrastructure
-    → EC2 instances pull latest image on boot
+Pull request
+    → GitHub Actions runs integration tests against PostgreSQL
+
+Merge to main
+    → Integration tests run again
+    → Packer builds an AMI with the application installed
+    → A new launch template version points to the AMI
+    → Auto Scaling instance refresh rolls out new instances
 ```
 
 ---
@@ -125,9 +143,9 @@ Infrastructure is fully managed using Terraform:
 
 - No hardcoded AWS credentials (IAM roles used)
 - Sensitive files excluded via `.gitignore`
-- Environment variables for JWT secret and database credentials
+- Database credentials supplied through environment variables
 - S3 access controlled via IAM policies
-- VPC private subnets isolate backend services
+- RDS runs in private subnets
 
 ---
 
@@ -136,7 +154,7 @@ Infrastructure is fully managed using Terraform:
 ### Prerequisites
 - AWS Account
 - Terraform installed (`>= 1.0`)
-- Docker installed
+- Packer installed (to build the AMI)
 - GitHub account (for CI/CD)
 
 ### Deployment Steps
@@ -145,17 +163,17 @@ Infrastructure is fully managed using Terraform:
 # Clone repository
 git clone https://github.com/webapp-cloud-native/tf-aws-infra
 
-# Navigate to Terraform directory
-cd terraform/environments/dev
+# Navigate to the repository
+cd tf-aws-infra
 
 # Initialize Terraform
 terraform init
 
-# Preview changes
-terraform plan
+# Create dev.tfvars first (see the tf-aws-infra README), then preview changes
+terraform plan -var-file="dev.tfvars"
 
 # Apply infrastructure
-terraform apply
+terraform apply -var-file="dev.tfvars"
 ```
 
 ---
@@ -173,10 +191,10 @@ terraform apply
 ## Features
 
 - Scalable backend using EC2 Auto Scaling
-- Containerized application (Docker + ECR)
-- Secure authentication (JWT)
+- Immutable AMI deployments (Packer + instance refresh)
+- HTTP Basic authentication with bcrypt-hashed passwords
 - Event-driven email verification (SNS + Lambda + SES)
 - File storage using S3
-- Monitoring and alerting via CloudWatch
+- Logs, metrics, and scaling alarms via CloudWatch
 - Automated CI/CD pipeline
 - Infrastructure as Code (Terraform)
